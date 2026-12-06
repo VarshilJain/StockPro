@@ -657,7 +657,7 @@ def get_dashboard_today(current_user: dict = Depends(get_current_user)):
     finally:
         conn.close()
 
-    cache_key = "dashboard_today_v1"
+    cache_key = "dashboard_today_v2"
     try:
         cached = cache.get(cache_key, data_version)
         if cached is not None:
@@ -843,6 +843,47 @@ def get_dashboard_today(current_user: dict = Depends(get_current_user)):
                             })
                 except Exception:
                     pass
+
+            # Sync count & top_tickers with the actual pattern screen stages endpoint
+            try:
+                import json as _json
+                from routers.screens import get_screen_stages
+                st_resp = get_screen_stages(sc["id"], current_user=current_user)
+                st_data = _json.loads(st_resp.body) if hasattr(st_resp, "body") else st_resp
+                st_stages = st_data.get("stages", {}) if isinstance(st_data, dict) else {}
+
+                active_by_sym = {}
+                total_active = 0
+                for b_key, b_val in st_stages.items():
+                    if b_key == "played_out":
+                        continue
+                    syms_list = b_val.get("symbols", []) or []
+                    total_active += int(b_val.get("count", len(syms_list)))
+                    for item in syms_list:
+                        sym_raw = item.get("symbol") or item.get("Symbol")
+                        if not sym_raw:
+                            continue
+                        norm_sym = sym_raw[:-3] if sym_raw.endswith(".NS") else sym_raw
+                        if norm_sym not in active_by_sym:
+                            c_val = float(item["close"]) if item.get("close") is not None else 0.0
+                            o_val = float(item["open"]) if item.get("open") is not None else c_val
+                            chg = round(((c_val - o_val) / o_val) * 100, 2) if o_val else 0.0
+                            active_by_sym[norm_sym] = {
+                                "symbol": norm_sym,
+                                "full_symbol": sym_raw,
+                                "rs_rank": float(item.get("rs_rank") or 0),
+                                "close": c_val,
+                                "change_pct": chg,
+                            }
+
+                cnt = total_active
+                top_stocks = sorted(
+                    active_by_sym.values(),
+                    key=lambda x: x.get("rs_rank", 0),
+                    reverse=True,
+                )[:3]
+            except Exception as sync_exc:
+                logger.warning("Failed to sync dashboard screen %s with stages: %s", sc["id"], sync_exc)
 
             screen_results.append({
                 "id": sc["id"],

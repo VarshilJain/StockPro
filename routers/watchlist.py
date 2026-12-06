@@ -62,10 +62,15 @@ def _get_symbol_details(symbol: str) -> dict:
         real_sym = row["Symbol"] if row else norm_sym
         mcap = get_symbol_market_cap(real_sym)
 
+        close_v = float(row["Close"]) if row and row.get("Close") is not None else None
+        open_v = float(row["Open"]) if row and row.get("Open") is not None else None
+        change_pct = round(((close_v - open_v) / open_v) * 100, 2) if (close_v is not None and open_v) else None
+
         return {
             "symbol": real_sym,
-            "close": float(row["Close"]) if row and row.get("Close") is not None else None,
-            "open": float(row["Open"]) if row and row.get("Open") is not None else None,
+            "close": close_v,
+            "open": open_v,
+            "change_pct": change_pct,
             "high": float(row["High"]) if row and row.get("High") is not None else None,
             "low": float(row["Low"]) if row and row.get("Low") is not None else None,
             "volume": int(row["Volume"]) if row and row.get("Volume") is not None else None,

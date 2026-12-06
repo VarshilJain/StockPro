@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _store: Dict[str, Dict[str, Any]] = {}
+_hits = 0
+_misses = 0
 
 
 def get(key: str, data_version: Optional[str] = None) -> Optional[Any]:
@@ -25,22 +27,27 @@ def get(key: str, data_version: Optional[str] = None) -> Optional[Any]:
     If data_version is provided, entry is valid only if entry['data_version'] matches.
     If TTL is expired, returns None.
     """
+    global _hits, _misses
     now = time.monotonic()
     with _lock:
         entry = _store.get(key)
         if entry is None:
+            _misses += 1
             return None
 
         # Check TTL
         if entry.get("expires_at") is not None and now > entry["expires_at"]:
             del _store[key]
+            _misses += 1
             return None
 
         # Check data version if given
         if data_version is not None and entry.get("data_version") != data_version:
             del _store[key]
+            _misses += 1
             return None
 
+        _hits += 1
         return entry["value"]
 
 
@@ -70,3 +77,20 @@ def invalidate_all() -> None:
     """Clear entire cache."""
     with _lock:
         _store.clear()
+
+
+def get_stats() -> Dict[str, Any]:
+    """Return active key count and hit/miss counters for admin monitoring."""
+    now = time.monotonic()
+    with _lock:
+        expired = [k for k, v in _store.items() if v.get("expires_at") is not None and now > v["expires_at"]]
+        for k in expired:
+            del _store[k]
+        total = _hits + _misses
+        hit_rate = round((_hits / total) * 100, 1) if total > 0 else 0.0
+        return {
+            "keys": len(_store),
+            "hits": _hits,
+            "misses": _misses,
+            "hit_rate_pct": hit_rate,
+        }

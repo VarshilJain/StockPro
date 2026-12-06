@@ -81,19 +81,21 @@ def get_signal_confluence(
             "summary": "8 of 16 bullish signals active, 0 bearish warnings."
         }
     """
+    alt_sym = f"{symbol}.NS" if not symbol.endswith(".NS") and not symbol.startswith("^") else (symbol[:-3] if symbol.endswith(".NS") else symbol)
+
     conn = get_connection()
     cursor = conn.cursor(dictionary=True)
     try:
-        # Get the latest row for this symbol
+        # Get the latest row for this symbol (match both bare and .NS formats)
         cursor.execute(
             """
             SELECT *
             FROM historical_data
-            WHERE Symbol = %s
+            WHERE (Symbol = %s OR Symbol = %s)
             ORDER BY Timestamp DESC
             LIMIT 1
             """,
-            (symbol,),
+            (symbol, alt_sym),
         )
         row = cursor.fetchone()
     finally:
@@ -102,6 +104,8 @@ def get_signal_confluence(
 
     if not row:
         raise HTTPException(status_code=404, detail=f"No data found for symbol '{symbol}'.")
+
+    canonical_symbol = row.get("Symbol") or symbol
 
     # Serialize types
     for k, v in row.items():
@@ -167,7 +171,7 @@ def get_signal_confluence(
     summary = f"{bull_count} of {total_bullish} bullish signals active, {bear_count} bearish warning{'s' if bear_count != 1 else ''}."
 
     return JSONResponse(content={
-        "symbol": symbol,
+        "symbol": canonical_symbol,
         "score": score,
         "label": label,
         "bullish_count": bull_count,
@@ -190,7 +194,7 @@ def get_signal_confluence(
             "low_52w": float(row.get("52w_low") or 0) if row.get("52w_low") is not None else None,
             "base_high": float(row.get("base_high") or 0) if row.get("base_high") is not None else None,
             "pct_from_pivot": float(row.get("pct_from_pivot") or 0) if row.get("pct_from_pivot") is not None else None,
-            "market_cap_cr": get_symbol_market_cap(symbol),
+            "market_cap_cr": get_symbol_market_cap(canonical_symbol),
         },
     })
 

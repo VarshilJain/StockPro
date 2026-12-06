@@ -28,7 +28,16 @@ app = FastAPI(
 # ──────────────────────────────────────────────────────────────
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        import time as _time
+        t0 = _time.perf_counter()
         response = await call_next(request)
+        elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+        if request.url.path.startswith("/api/"):
+            try:
+                import admin_service
+                admin_service.record_api_metric(request.url.path, response.status_code, elapsed_ms)
+            except Exception:
+                pass
         
         # Core Security Headers
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -139,15 +148,25 @@ def health_check():
 # ──────────────────────────────────────────────────────────────
 # Clean-URL routes for HTML pages (serve without .html extension)
 # ──────────────────────────────────────────────────────────────
+import os
+
+_SPA_INDEX = "frontend/dist/index.html"
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 def serve_favicon():
+    return FileResponse("static/favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def serve_favicon_svg():
     return FileResponse("static/favicon.svg", media_type="image/svg+xml")
 
 
 @app.get("/", include_in_schema=False)
 def serve_index(request: Request):
     """
-    Serve main application page.
+    Serve main application page (React SPA).
     Admins are strictly routed to the StockPro Admin Console (/admin).
     """
     token = request.cookies.get("access_token")
@@ -159,7 +178,7 @@ def serve_index(request: Request):
                 return RedirectResponse(url="/admin", status_code=302)
         except Exception:
             pass
-    return FileResponse("static/index.html")
+    return FileResponse(_SPA_INDEX)
 
 
 @app.get("/scan-builder", include_in_schema=False)
@@ -177,25 +196,41 @@ def serve_scan_builder(request: Request):
                 return RedirectResponse(url="/admin", status_code=302)
         except Exception:
             pass
-    return FileResponse("static/scan-builder.html")
+    return FileResponse(_SPA_INDEX)
 
 
 @app.get("/login", include_in_schema=False)
 def serve_login():
-    return FileResponse("static/login.html")
+    return FileResponse(_SPA_INDEX)
 
 
 @app.get("/register", include_in_schema=False)
 def serve_register():
-    return FileResponse("static/register.html")
+    return FileResponse(_SPA_INDEX)
 
 
 @app.get("/reset-password", include_in_schema=False)
 def serve_reset_password():
-    return FileResponse("static/reset-password.html")
+    return FileResponse(_SPA_INDEX)
 
 
-# ──────────────────────────────────────────────────────────────
-# Mount static files (must come LAST, after all API routes)
-# ──────────────────────────────────────────────────────────────
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+# Serve Vite compiled static assets
+if os.path.isdir("frontend/dist/assets"):
+    app.mount("/assets", StaticFiles(directory="frontend/dist/assets"), name="spa_assets")
+
+
+# SPA fallback for direct client-side routes (/chart, /watchlist, /screens/*, /heatmap/*, etc.)
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_spa_fallback(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found.")
+    static_root = os.path.abspath("static")
+    static_candidate = os.path.abspath(os.path.join(static_root, full_path))
+    if (
+        full_path
+        and full_path != "index.html"
+        and static_candidate.startswith(static_root + os.sep)
+        and os.path.isfile(static_candidate)
+    ):
+        return FileResponse(static_candidate)
+    return FileResponse(_SPA_INDEX)

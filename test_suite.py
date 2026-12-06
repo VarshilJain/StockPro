@@ -1256,12 +1256,12 @@ class SecurityHardeningTests(unittest.TestCase):
         """Database errors must return generic 500 message without revealing internal SQL."""
         app.dependency_overrides[get_current_user] = lambda: self.user_data
         mock_db.side_effect = Exception("Access denied for user 'root'@'localhost' (using password: YES)")
-        res = self.client.get("/api/symbols")
+        res = self.client.get("/api/data", params={"symbol": "RELIANCE.NS", "start_date": "2025-01-01", "end_date": "2025-02-01"})
         self.assertEqual(res.status_code, 500)
         detail = res.json().get("detail", "")
         self.assertNotIn("root", detail)
         self.assertNotIn("password", detail)
-        self.assertIn("Failed to fetch symbols", detail)
+        self.assertIn("Failed to retrieve stock data", detail)
 
 
 
@@ -1385,16 +1385,18 @@ def test_non_admin_page_access_forbidden(setup_test_users):
 
 def test_admin_page_access_granted(setup_test_users):
     """Admin user accessing /admin and /admin/users must receive 200 OK with HTML content."""
-    client.cookies.set("access_token", setup_test_users["admin_token"])
-    res = client.get("/admin")
-    assert res.status_code == 200
-    assert "StockPro" in res.text
-    assert "Ops Console" in res.text
+    try:
+        client.cookies.set("access_token", setup_test_users["admin_token"])
+        res = client.get("/admin")
+        assert res.status_code == 200
+        assert "StockPro" in res.text
+        assert '<div id="root"></div>' in res.text
 
-    res_users = client.get("/admin/users")
-    assert res_users.status_code == 200
-    assert "StockPro" in res_users.text
-    client.cookies.clear()
+        res_users = client.get("/admin/users")
+        assert res_users.status_code == 200
+        assert "StockPro" in res_users.text
+    finally:
+        client.cookies.clear()
 
 
 # ──────────────────────────────────────────────────────────────

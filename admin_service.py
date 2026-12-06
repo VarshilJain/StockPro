@@ -18,6 +18,42 @@ import cache
 
 logger = logging.getLogger("stockpro.admin")
 
+import collections
+import threading
+
+_METRICS_LOCK = threading.Lock()
+_START_TIME = time.monotonic()
+_LATENCIES = collections.deque(maxlen=400)
+_API_COUNTS = {"total": 0, "errors_4xx": 0, "errors_5xx": 0}
+
+
+def record_api_metric(path: str, status_code: int, elapsed_ms: float) -> None:
+    """Record lightweight in-memory API latency and status metrics."""
+    with _METRICS_LOCK:
+        _API_COUNTS["total"] += 1
+        if 400 <= status_code < 500:
+            _API_COUNTS["errors_4xx"] += 1
+        elif status_code >= 500:
+            _API_COUNTS["errors_5xx"] += 1
+        _LATENCIES.append(round(float(elapsed_ms), 1))
+
+
+def get_api_telemetry() -> dict:
+    """Return process uptime, request totals, error counts, and avg/p95 latency."""
+    with _METRICS_LOCK:
+        lats = sorted(_LATENCIES)
+        n = len(lats)
+        avg_ms = round(sum(lats) / n, 1) if n else 0.0
+        p95_ms = lats[min(n - 1, int(n * 0.95))] if n else 0.0
+        return {
+            "uptime_seconds": int(time.monotonic() - _START_TIME),
+            "total_requests": _API_COUNTS["total"],
+            "errors_4xx": _API_COUNTS["errors_4xx"],
+            "errors_5xx": _API_COUNTS["errors_5xx"],
+            "avg_latency_ms": avg_ms,
+            "p95_latency_ms": p95_ms,
+        }
+
 
 def log_audit(
     admin_user: dict,
@@ -892,6 +928,8 @@ def get_system_monitoring() -> dict:
             "system_ram_gb": total_ram_gb,
             "system_ram_percent": ram_percent,
         },
+        "cache": cache.get_stats(),
+        "api_telemetry": get_api_telemetry(),
         "database": {
             "tables": table_sizes,
         },

@@ -67,39 +67,42 @@ def require_admin_page(request: Request) -> dict:
 # ──────────────────────────────────────────────────────────────
 # HTML Page Routes (Server-Rendered / Guarded)
 # ──────────────────────────────────────────────────────────────
+_FRONTEND_INDEX = "frontend/dist/index.html"
+
+
 @router.get("/admin", include_in_schema=False)
 def serve_admin_overview(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/users", include_in_schema=False)
 def serve_admin_users(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/market-data", include_in_schema=False)
 def serve_admin_market_data(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/scanners", include_in_schema=False)
 def serve_admin_scanners(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/monitoring", include_in_schema=False)
 def serve_admin_monitoring(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/security", include_in_schema=False)
 def serve_admin_security(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 @router.get("/admin/settings", include_in_schema=False)
 def serve_admin_settings(request: Request, current_user: dict = Depends(require_admin_page)):
-    return FileResponse("static/admin.html")
+    return FileResponse(_FRONTEND_INDEX)
 
 
 # ──────────────────────────────────────────────────────────────

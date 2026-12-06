@@ -8,8 +8,13 @@ statements, cash-flow statements, and the full stock.info dict.
 
 from __future__ import annotations
 
+import html
 import logging
 import math
+import re
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Any
 
 import pandas as pd
@@ -136,6 +141,33 @@ def _news_to_payload(stock_news: list) -> dict:
     return {"columns": ["Title", "Summary", "Source", "Link"], "articles": articles}
 
 
+def _fetch_google_news_rss(ticker: str, limit: int = 12) -> list[dict]:
+    """Fallback news fetcher via Google News RSS when yfinance news fails."""
+    clean = ticker.strip().upper().removesuffix(".NS").removesuffix(".BO")
+    query = urllib.parse.quote_plus(f"{clean} NSE stock")
+    url = f"https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        xml_bytes = resp.read()
+    root = ET.fromstring(xml_bytes)
+    articles: list[dict] = []
+    for item in root.findall(".//item")[:limit]:
+        title = (item.findtext("title") or "No title").strip()
+        link = (item.findtext("link") or "").strip()
+        raw_desc = item.findtext("description") or ""
+        summary = re.sub(r"<[^>]+>", " ", html.unescape(raw_desc))
+        summary = re.sub(r"\s+", " ", summary).strip()
+        source_el = item.find("source")
+        provider = source_el.text.strip() if source_el is not None and source_el.text else "Google News"
+        articles.append({
+            "title": title,
+            "summary": summary if summary != title else "",
+            "provider": provider,
+            "link": link,
+        })
+    return articles
+
+
 @router.get("/fundamentals")
 def fetch_fundamentals(
     ticker: str = Query(..., description="Stock ticker, e.g. TATAPOWER.NS, AAPL"),
@@ -186,28 +218,41 @@ def fetch_fundamentals(
     is_info = (statement == "stock_info")
     is_news = (statement == "news")
 
+    raw = None
+    stock = None
     try:
         stock = yf.Ticker(ticker)
         raw = getattr(stock, attr)
     except Exception as exc:
-        logger.error("yfinance error for ticker=%s attr=%s: %s", ticker, attr, exc)
-        raise HTTPException(
-            status_code=502,
-            detail="Failed to fetch data from financial data provider. Please try again later.",
-        )
-
+        if is_news:
+            logger.warning("yfinance news error for ticker=%s, trying RSS fallback: %s", ticker, exc)
+            raw = []
+        else:
+            logger.error("yfinance error for ticker=%s attr=%s: %s", ticker, attr, exc)
+            raise HTTPException(
+                status_code=502,
+                detail="Failed to fetch data from financial data provider. Please try again later.",
+            )
 
     # ── news returns a list of articles ──
     if is_news:
-        if not raw:
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    f"No news found for ticker '{ticker}'. "
-                    "Check that the ticker is valid."
-                ),
-            )
-        payload = _news_to_payload(raw)
+        if raw:
+            payload = _news_to_payload(raw)
+        else:
+            try:
+                rss_articles = _fetch_google_news_rss(ticker)
+            except Exception as rss_exc:
+                logger.error("RSS news fallback failed for ticker=%s: %s", ticker, rss_exc)
+                rss_articles = []
+            if not rss_articles:
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        f"No news found for ticker '{ticker}'. "
+                        "Check that the ticker is valid."
+                    ),
+                )
+            payload = {"columns": ["Title", "Summary", "Source", "Link"], "articles": rss_articles}
 
     # ── stock.info returns a dict ──
     elif is_info:

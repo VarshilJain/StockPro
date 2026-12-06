@@ -561,11 +561,65 @@ def run_incremental(target_date: Optional[str] = None, dry_run: bool = False) ->
     return df_clean
 
 
+def get_missing_target_dates(lookback_days: int = 14) -> List[str]:
+    """
+    Return chronological list of recent trading dates present in ohlc_data
+    that do not yet exist in historical_data (plus latest ohlc_data date).
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT MAX(date) FROM ohlc_data")
+        max_row = cur.fetchone()
+        if not max_row or not max_row[0]:
+            return []
+        max_ohlc = max_row[0]
+        max_str = max_ohlc.strftime("%Y-%m-%d") if hasattr(max_ohlc, "strftime") else str(max_ohlc).split()[0]
+
+        cur.execute(
+            """
+            SELECT o.date
+            FROM (
+                SELECT date, COUNT(*) AS cnt
+                FROM ohlc_data
+                WHERE date >= DATE_SUB(%s, INTERVAL %s DAY)
+                GROUP BY date
+                HAVING cnt >= 100
+            ) o
+            LEFT JOIN (
+                SELECT DISTINCT DATE(Timestamp) AS hdate
+                FROM historical_data
+                WHERE Timestamp >= DATE_SUB(%s, INTERVAL %s DAY)
+            ) h ON o.date = h.hdate
+            WHERE h.hdate IS NULL
+            ORDER BY o.date ASC
+            """,
+            (max_str, lookback_days, max_str, lookback_days),
+        )
+        missing = [
+            r[0].strftime("%Y-%m-%d") if hasattr(r[0], "strftime") else str(r[0]).split()[0]
+            for r in cur.fetchall()
+        ]
+    finally:
+        cur.close()
+        conn.close()
+
+    if max_str not in missing:
+        missing.append(max_str)
+    return sorted(missing)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Incremental Signals Processor")
     parser.add_argument("--target-date", type=str, default=None, help="Target date (YYYY-MM-DD)")
     parser.add_argument("--dry-run", action="store_true", help="Calculate without writing to DB")
     args = parser.parse_args()
 
-    run_incremental(target_date=args.target_date, dry_run=args.dry_run)
+    if args.target_date:
+        run_incremental(target_date=args.target_date, dry_run=args.dry_run)
+    else:
+        target_dates = get_missing_target_dates(lookback_days=14)
+        log.info("Incremental catch-up queue: %s", target_dates)
+        for td in target_dates:
+            run_incremental(target_date=td, dry_run=args.dry_run)
 

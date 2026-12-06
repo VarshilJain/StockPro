@@ -402,8 +402,11 @@ def run_scan(
     try:
         eff_start, eff_end = _resolve_date_window(conditions, start_date, end_date, conn)
 
-        # Build SELECT columns: Symbol, Timestamp + every field being scanned
+        # Build SELECT columns: Symbol, Timestamp, core OHLCV/indicator metrics + every field being scanned
         fields_in_query = list({c["field"] for c in conditions})
+        for base_col in ("Close", "Volume", "rs_rank", "RSI14"):
+            if base_col not in fields_in_query:
+                fields_in_query.append(base_col)
         if "delivery_momentum_signal" in fields_in_query:
             if "Recent_Deliv_Pct" not in fields_in_query:
                 fields_in_query.append("Recent_Deliv_Pct")

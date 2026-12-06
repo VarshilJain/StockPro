@@ -206,19 +206,40 @@ def _build_heatmap_data(group_by: str = "sector", timeframe: str = "1D"):
         fallback_closes = {}
         if missing_syms and tf != "1D":
             try:
+                placeholders = ','.join(['%s'] * len(missing_syms))
+                syms_list = list(missing_syms)
+                # Prefer the most recent close on or before prev_ts (for illiquid stocks that didn't trade on prev_ts)
                 cur.execute(f"""
                     SELECT h.Symbol, h.Close
                     FROM historical_data h
                     INNER JOIN (
-                        SELECT Symbol, MIN(Timestamp) as min_ts
+                        SELECT Symbol, MAX(Timestamp) as ref_ts
                         FROM historical_data
-                        WHERE Symbol IN ({','.join(['%s'] * len(missing_syms))})
+                        WHERE Symbol IN ({placeholders}) AND Timestamp <= %s
                         GROUP BY Symbol
-                    ) m ON h.Symbol = m.Symbol AND h.Timestamp = m.min_ts
-                """, list(missing_syms))
+                    ) m ON h.Symbol = m.Symbol AND h.Timestamp = m.ref_ts
+                """, syms_list + [prev_ts])
                 for fb in cur.fetchall():
                     if fb["Close"] is not None:
                         fallback_closes[fb["Symbol"]] = float(fb["Close"])
+
+                # Only for genuine IPOs listed after prev_ts (no history <= prev_ts), fall back to their first bar
+                ipo_syms = [s for s in syms_list if s not in fallback_closes]
+                if ipo_syms:
+                    ipo_placeholders = ','.join(['%s'] * len(ipo_syms))
+                    cur.execute(f"""
+                        SELECT h.Symbol, h.Close
+                        FROM historical_data h
+                        INNER JOIN (
+                            SELECT Symbol, MIN(Timestamp) as min_ts
+                            FROM historical_data
+                            WHERE Symbol IN ({ipo_placeholders})
+                            GROUP BY Symbol
+                        ) m ON h.Symbol = m.Symbol AND h.Timestamp = m.min_ts
+                    """, ipo_syms)
+                    for fb in cur.fetchall():
+                        if fb["Close"] is not None:
+                            fallback_closes[fb["Symbol"]] = float(fb["Close"])
             except Exception as fb_err:
                 logger.warning("Error getting fallback closes for missing symbols: %s", fb_err)
         
@@ -526,19 +547,24 @@ def get_stock_data(
         conn = get_connection()
         cursor = conn.cursor(dictionary=True)
 
+        alt_sym = (
+            f"{symbol}.NS" if symbol and not symbol.endswith(".NS") and not symbol.startswith("^")
+            else (symbol[:-3] if symbol and symbol.endswith(".NS") else symbol)
+        )
+
         if symbol and signal:
             if signal == "NR":
-                query = f"SELECT * FROM historical_data WHERE Symbol = %s AND Timestamp >= %s AND Timestamp <= %s AND {signal} > 0 ORDER BY Timestamp ASC"
+                query = f"SELECT * FROM historical_data WHERE (Symbol = %s OR Symbol = %s) AND Timestamp >= %s AND Timestamp <= %s AND {signal} > 0 ORDER BY Timestamp ASC"
             elif signal in ("rsi_divergence_type", "rsi_divergence_direction", "rsi_divergence_score", "rsi_divergence"):
-                query = "SELECT * FROM historical_data WHERE Symbol = %s AND Timestamp >= %s AND Timestamp <= %s AND `rsi_divergence_type` IS NOT NULL ORDER BY Timestamp ASC"
+                query = "SELECT * FROM historical_data WHERE (Symbol = %s OR Symbol = %s) AND Timestamp >= %s AND Timestamp <= %s AND `rsi_divergence_type` IS NOT NULL ORDER BY Timestamp ASC"
             elif signal == "RCS_30D":
-                query = "SELECT * FROM historical_data WHERE Symbol = %s AND Timestamp >= %s AND Timestamp <= %s AND `RCS_30D` > 0 ORDER BY Timestamp ASC"
+                query = "SELECT * FROM historical_data WHERE (Symbol = %s OR Symbol = %s) AND Timestamp >= %s AND Timestamp <= %s AND `RCS_30D` > 0 ORDER BY Timestamp ASC"
             else:
-                query = f"SELECT * FROM historical_data WHERE Symbol = %s AND Timestamp >= %s AND Timestamp <= %s AND {signal} = 1 ORDER BY Timestamp ASC"
-            params = [symbol, start_ts, end_ts]
+                query = f"SELECT * FROM historical_data WHERE (Symbol = %s OR Symbol = %s) AND Timestamp >= %s AND Timestamp <= %s AND {signal} = 1 ORDER BY Timestamp ASC"
+            params = [symbol, alt_sym, start_ts, end_ts]
         elif symbol:
-            query = "SELECT * FROM historical_data WHERE Symbol = %s AND Timestamp >= %s AND Timestamp <= %s ORDER BY Timestamp ASC"
-            params = [symbol, start_ts, end_ts]
+            query = "SELECT * FROM historical_data WHERE (Symbol = %s OR Symbol = %s) AND Timestamp >= %s AND Timestamp <= %s ORDER BY Timestamp ASC"
+            params = [symbol, alt_sym, start_ts, end_ts]
         elif signal:
             if signal == "NR":
                 query = f"SELECT Symbol, Timestamp, {signal} FROM historical_data WHERE Timestamp >= %s AND Timestamp <= %s AND {signal} > 0 ORDER BY Timestamp ASC"

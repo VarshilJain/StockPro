@@ -166,7 +166,7 @@ def list_scans(current_user: dict = Depends(get_current_user)):
         conn = get_connection()
         cursor = conn.cursor(dictionary=True)
         cursor.execute(
-            "SELECT id, name, created_at, updated_at FROM saved_scans "
+            "SELECT id, name, conditions, created_at, updated_at FROM saved_scans "
             "WHERE user_id = %s ORDER BY updated_at DESC",
             (current_user["id"],),
         )

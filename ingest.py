@@ -33,6 +33,7 @@ import pandas as pd
 import yfinance as yf
 
 from config import DB_CONFIG
+from nse_bhavcopy import fetch_nse_bhavcopy_range
 
 # ---------------------------------------------------------------------------
 # Logging setup
@@ -174,6 +175,15 @@ def _get_watermarks(cursor) -> dict:
     return {row[0]: (row[1], float(row[2]) if row[2] is not None else None) for row in cursor.fetchall()}
 
 
+def _max_allowed_trade_date() -> datetime.date:
+    """Return today if >= 15:30 local time, else yesterday."""
+    now = datetime.datetime.now()
+    today = now.date()
+    if now.time() >= datetime.time(15, 30):
+        return today
+    return today - datetime.timedelta(days=1)
+
+
 def _fetch_incremental(ticker: str, watermark) -> pd.DataFrame:
     """
     Download OHLCV data from yfinance.
@@ -197,14 +207,7 @@ def _fetch_incremental(ticker: str, watermark) -> pd.DataFrame:
         last_date = watermark
         last_close = None
 
-    today = datetime.date.today()
-    now = datetime.datetime.now()
-    market_close_time = datetime.time(15, 30)
-
-    if now.time() >= market_close_time:
-        max_allowed_date = today
-    else:
-        max_allowed_date = today - datetime.timedelta(days=1)
+    max_allowed_date = _max_allowed_trade_date()
 
     if last_date is None:
         # Full historical backfill (one-time per ticker)
@@ -468,10 +471,135 @@ def run_ingestion(limit: Optional[int] = None, checkpoint_interval: int = 25) ->
 
         ingest_start = time.perf_counter()
 
+        # Step 3a: Primary EOD source — Official NSE Bhavcopy for recent gaps (<= 14 days)
+        max_allowed_date = _max_allowed_trade_date()
+        bhav_candidates = []
+        for ticker in target_symbols:
+            if not ticker.endswith(".NS"):
+                continue
+            wm = watermarks.get(ticker)
+            if wm is None:
+                continue
+            last_date = wm[0] if isinstance(wm, tuple) else wm
+            if last_date is not None and 0 < (max_allowed_date - last_date).days <= 14:
+                bhav_candidates.append((ticker, last_date, wm[1] if isinstance(wm, tuple) else None))
+
+        resolved_by_bhav = set()
+        if bhav_candidates:
+            min_fetch_start = min(ld + datetime.timedelta(days=1) for _, ld, _ in bhav_candidates)
+
+            # Only download Bhavcopy for dates that do NOT already have full market coverage in ohlc_data
+            cursor.execute(
+                """
+                SELECT date, COUNT(*) AS cnt
+                FROM ohlc_data
+                WHERE date BETWEEN %s AND %s
+                GROUP BY date
+                """,
+                (min_fetch_start, max_allowed_date),
+            )
+            full_day_threshold = max(100, min(500, len(watermarks) // 5))
+            already_full_dates = {
+                row[0] for row in cursor.fetchall() if row[1] >= full_day_threshold
+            }
+            bhav_fetch_start = (
+                max(min_fetch_start, max(already_full_dates) + datetime.timedelta(days=1))
+                if already_full_dates
+                else min_fetch_start
+            )
+
+            t0_bhav = time.perf_counter()
+            bhav_res = fetch_nse_bhavcopy_range(
+                bhav_fetch_start, max_allowed_date, skip_dates=already_full_dates
+            )
+            bhav_fetch_dur = time.perf_counter() - t0_bhav
+            by_ticker = bhav_res.get("by_ticker", {})
+            dates_fetched = bhav_res.get("dates_fetched", set())
+            covered_dates = dates_fetched | already_full_dates
+
+            if dates_fetched:
+                log.info(
+                    "NSE Bhavcopy fetched %d missing day(s) (%s) in %.2fs (%d symbols; skipped %d already-populated DB date(s)).",
+                    len(dates_fetched),
+                    ", ".join(d.isoformat() for d in sorted(dates_fetched)),
+                    bhav_fetch_dur,
+                    len(by_ticker),
+                    len(already_full_dates),
+                )
+            elif already_full_dates and max_allowed_date in already_full_dates:
+                log.info(
+                    "All recent trading dates up to %s already populated in DB (%d date(s)) — 0 Bhavcopy downloads needed.",
+                    max_allowed_date, len(already_full_dates),
+                )
+            else:
+                log.info(
+                    "NSE Bhavcopy unavailable for missing date(s) up to %s — falling back to yfinance.",
+                    max_allowed_date,
+                )
+
+            if covered_dates:
+                bhav_rows = []
+                for ticker, last_date, last_close in bhav_candidates:
+                    fetch_start = last_date + datetime.timedelta(days=1)
+                    t_df = by_ticker.get(ticker)
+                    if t_df is None or t_df.empty:
+                        if max_allowed_date in covered_dates:
+                            resolved_by_bhav.add(ticker)
+                        continue
+                    sub = t_df[(t_df["date"] >= fetch_start) & (t_df["date"] <= max_allowed_date)]
+                    if sub.empty:
+                        if max_allowed_date in covered_dates:
+                            resolved_by_bhav.add(ticker)
+                        continue
+
+                    first_new_close = float(sub["close"].iloc[0])
+                    if ticker == "NV20.NS" and (first_new_close > 100 or sub["close"].max() > 100):
+                        log.warning("  [GLITCH-FILTER] %s — skipping bogus quote in Bhavcopy", ticker)
+                        resolved_by_bhav.add(ticker)
+                        continue
+                    if last_close is not None and last_close > 0:
+                        pct_change = (first_new_close - last_close) / last_close
+                        if pct_change < -0.30 or pct_change > 0.35:
+                            log.warning(
+                                "  [SPLIT/CORP-ACTION] %s move %.1f%% in Bhavcopy — falling back to yfinance 2y backfill",
+                                ticker, pct_change * 100.0,
+                            )
+                            continue
+
+                    bhav_rows.extend(sub.itertuples(index=False, name=None))
+                    resolved_by_bhav.add(ticker)
+
+                if bhav_rows:
+                    t0_db = time.perf_counter()
+                    try:
+                        affected = _upsert_batch(cursor, bhav_rows, use_legacy)
+                        conn.commit()
+                        db_dur = time.perf_counter() - t0_db
+                        total_db_time += db_dur
+                        total_fetch_time += bhav_fetch_dur
+                        total_rows_fetched += len(bhav_rows)
+                        total_rows_affected += affected
+                        success_count += len({r[0] for r in bhav_rows})
+                        log.info(
+                            "[BHAVCOPY] Upserted %d rows across %d tickers in %.2fs (remaining for yfinance: %d).",
+                            len(bhav_rows),
+                            len({r[0] for r in bhav_rows}),
+                            db_dur,
+                            total_targets - len(resolved_by_bhav),
+                        )
+                    except Exception as exc:
+                        conn.rollback()
+                        log.error("[BHAVCOPY-DB-ERR] %s — falling back to yfinance for all tickers.", exc)
+                        resolved_by_bhav.clear()
+
+        yf_targets = [t for t in target_symbols if t not in resolved_by_bhav]
+        yf_total = len(yf_targets)
+
+        # Step 3b: yfinance for new tickers, indices, >14d gaps, splits, or Bhavcopy fallback
         with concurrent.futures.ThreadPoolExecutor(max_workers=NUM_WORKERS) as executor:
             future_to_ticker = {
                 executor.submit(_fetch_worker, ticker, watermarks.get(ticker)): ticker
-                for ticker in target_symbols
+                for ticker in yf_targets
             }
 
             for idx, future in enumerate(concurrent.futures.as_completed(future_to_ticker), start=1):
@@ -480,16 +608,16 @@ def run_ingestion(limit: Optional[int] = None, checkpoint_interval: int = 25) ->
 
                 elapsed = time.perf_counter() - ingest_start
                 rate_per_min = (idx / elapsed * 60) if elapsed > 0 else 0.0
-                remaining = total_targets - idx
+                remaining = yf_total - idx
                 eta_sec = (remaining / (idx / elapsed)) if elapsed > 0 and idx > 0 else 0.0
-                progress_pct = (idx / total_targets) * 100.0
+                progress_pct = (idx / yf_total) * 100.0
 
                 if df is None or df.empty:
                     skip_count += 1
                     status_reason = "up-to-date" if not is_new else "no data from source"
                     log.info(
                         "[%d/%d] (%5.1f%%) [SKIP] %-14s (%s) | Fetch: %5.2fs | Elapsed: %s | ETA: %s",
-                        idx, total_targets, progress_pct, ticker, status_reason,
+                        idx, yf_total, progress_pct, ticker, status_reason,
                         fetch_duration, _format_time(elapsed), _format_time(eta_sec),
                     )
                     continue
@@ -514,7 +642,7 @@ def run_ingestion(limit: Optional[int] = None, checkpoint_interval: int = 25) ->
 
                     log.info(
                         "[%d/%d] (%5.1f%%) [OK-%s] %-14s | Rows: %6d | Fetch: %5.2fs | DB: %5.2fs (%6.0f r/s) | Tot: %5.2fs | Rate: %4.1f stk/m | Elapsed: %s | ETA: %s",
-                        idx, total_targets, progress_pct, mode_tag, ticker, num_rows,
+                        idx, yf_total, progress_pct, mode_tag, ticker, num_rows,
                         fetch_duration, db_duration, write_rate, total_stk_time,
                         rate_per_min, _format_time(elapsed), _format_time(eta_sec),
                     )
@@ -523,7 +651,7 @@ def run_ingestion(limit: Optional[int] = None, checkpoint_interval: int = 25) ->
                     errors.append((ticker, str(exc)))
                     log.error(
                         "[%d/%d] (%5.1f%%) [DB-ERR] %-14s — %s (Elapsed: %s)",
-                        idx, total_targets, progress_pct, ticker, exc, _format_time(elapsed),
+                        idx, yf_total, progress_pct, ticker, exc, _format_time(elapsed),
                     )
 
                 # Checkpoint banner every N tickers

@@ -339,6 +339,51 @@ def export_screen_results(
             """, (max_date, max_date))
             db_rows = cursor.fetchall()
 
+        elif screen_name in ("aged-ath", "aged_ath"):
+            from routers.screens import _get_aged_ath_stages_cached
+            cached_data = _get_aged_ath_stages_cached()
+            stages = cached_data.get("stages", {})
+            rows_to_export = []
+            for bucket_key, bucket_val in stages.items():
+                for s in bucket_val.get("symbols", []):
+                    mcap = s.get("market_cap_cr")
+                    if min_market_cap is not None and (mcap is None or mcap <= min_market_cap):
+                        continue
+                    rows_to_export.append({
+                        "Symbol": s.get("symbol") or s.get("Symbol"),
+                        "Stage": bucket_key,
+                        "Market Cap (Cr)": mcap,
+                        "Close": s.get("close"),
+                        "Open": s.get("open"),
+                        "ATH Level": s.get("ath_level") or s.get("base_high") or s.get("pivot_price"),
+                        "Pct From ATH": s.get("pct_from_pivot"),
+                        "RS Rank": s.get("rs_rank"),
+                        "Prior ATH Date": s.get("prior_ath_date") or s.get("base_start_date"),
+                        "Breakout Date": s.get("breakout_date"),
+                    })
+            today_str = date.today().isoformat()
+            return _make_csv_response(rows_to_export, f"stockpro_{screen_name}_{today_str}.csv")
+
+        elif screen_name in ("trend-resumption", "trend_resumption"):
+            from trend_resumption_service import get_trend_resumption_stages
+            data = get_trend_resumption_stages(criteria_filter="all", min_market_cap=min_market_cap)
+            stages = data.get("stages", {})
+            rows_to_export = []
+            for bucket_key, bucket_val in stages.items():
+                for s in bucket_val.get("symbols", []):
+                    rows_to_export.append({
+                        "Symbol": s.get("symbol") or s.get("Symbol"),
+                        "Stage": bucket_key,
+                        "Criteria": s.get("criteria"),
+                        "Market Cap (Cr)": s.get("market_cap_cr"),
+                        "Close": s.get("close"),
+                        "Open": s.get("open"),
+                        "RS Rank": s.get("rs_rank"),
+                        "Signal Date": s.get("base_start_date"),
+                    })
+            today_str = date.today().isoformat()
+            return _make_csv_response(rows_to_export, f"stockpro_{screen_name}_{today_str}.csv")
+
         else:
             raise HTTPException(status_code=400, detail=f"Unknown screen: {screen_name}")
 
