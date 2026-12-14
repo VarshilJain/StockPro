@@ -18,6 +18,8 @@ import {
 import { PatternScreensPage } from './pages/PatternScreensPage';
 import { SectorHeatmapPage } from './pages/SectorHeatmapPage';
 import { MarketBreadthPage } from './pages/MarketBreadthPage';
+import { BulkBlockDealsPage } from './pages/BulkBlockDealsPage';
+import { FiiDiiPage } from './pages/FiiDiiPage';
 import { AlertsPage, WatchlistPage } from './pages/WatchlistAlertsPages';
 import { AdminPage } from './pages/AdminPage';
 
@@ -68,6 +70,8 @@ function ProtectedWorkspace() {
             element={<SectorHeatmapPage defaultMode="industry" onSelectStock={setDrawerSymbol} />}
           />
           <Route path="/market-breadth" element={<MarketBreadthPage />} />
+          <Route path="/deals" element={<BulkBlockDealsPage onSelectStock={setDrawerSymbol} />} />
+          <Route path="/fii-dii" element={<FiiDiiPage />} />
           <Route
             path="/screens/:screenName"
             element={<PatternScreensPage onSelectStock={setDrawerSymbol} />}

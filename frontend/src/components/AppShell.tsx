@@ -27,6 +27,8 @@ import {
   TrendingUp,
   Layers,
   AlertTriangle,
+  ArrowLeftRight,
+  ArrowDownUp,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -68,6 +70,8 @@ const PAGE_TITLES: Record<string, string> = {
   '/heatmap/sector': 'Sector Heatmap',
   '/heatmap/industry': 'Industry Heatmap',
   '/market-breadth': 'Market Breadth',
+  '/deals': 'Bulk & Block Deals',
+  '/fii-dii': 'FII & DII Flows',
 };
 
 export function AppShell({ children, onSelectStock }: AppShellProps) {
@@ -266,6 +270,14 @@ export function AppShell({ children, onSelectStock }: AppShellProps) {
               <NavLink to="/market-breadth" className={navLinkClass} title="Market Breadth">
                 <Activity className="w-4 h-4 shrink-0" />
                 {(!railCollapsed || mobileOpen) && <span>Market Breadth</span>}
+              </NavLink>
+              <NavLink to="/deals" className={navLinkClass} title="Bulk & Block Deals">
+                <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                {(!railCollapsed || mobileOpen) && <span>Bulk &amp; Block Deals</span>}
+              </NavLink>
+              <NavLink to="/fii-dii" className={navLinkClass} title="FII & DII Flows">
+                <ArrowDownUp className="w-4 h-4 shrink-0" />
+                {(!railCollapsed || mobileOpen) && <span>FII &amp; DII Flows</span>}
               </NavLink>
               <NavLink to="/fundamentals" className={navLinkClass} title="Fundamentals">
                 <BookOpen className="w-4 h-4 shrink-0" />

@@ -20,6 +20,8 @@ const ROUTE_COMMANDS = [
   { label: 'Sector Heatmap', path: '/heatmap/sector', category: 'Research' },
   { label: 'Industry Heatmap', path: '/heatmap/industry', category: 'Research' },
   { label: 'Market Breadth (EMAs)', path: '/market-breadth', category: 'Research' },
+  { label: 'Bulk & Block Deals', path: '/deals', category: 'Research' },
+  { label: 'FII & DII Flows', path: '/fii-dii', category: 'Research' },
   { label: 'Technical Signal Scanner', path: '/scanner', category: 'Scanners' },
   { label: 'Custom Scan Builder', path: '/scan-builder', category: 'Scanners' },
   { label: 'VCP (Volatility Contraction)', path: '/screens/vcp', category: 'Pattern Screens' },
